@@ -65,6 +65,9 @@ class ServerConfig(ctx: Context) {
         set(v) { put("provv", v.joinToString("|")) }
     // custodi acquirenti con le date di validità (dal/al vuote = senza limite)
     var custodiJson: String? get() = p.getString("custodi", null); set(v) { put("custodi", v) }
+    // elenchi della scheda e voci dello stato del veicolo (app 1.10): vedi SchedaExtra
+    var elenchiJson: String? get() = p.getString("elenchi", null); set(v) { put("elenchi", v) }
+    var campiSchedaJson: String? get() = p.getString("campiScheda", null); set(v) { put("campiScheda", v) }
     fun custodi(): List<Custode> = try {
         val a = JSONArray(custodiJson ?: "[]")
         (0 until a.length()).map { a.getJSONObject(it) }.map { o ->

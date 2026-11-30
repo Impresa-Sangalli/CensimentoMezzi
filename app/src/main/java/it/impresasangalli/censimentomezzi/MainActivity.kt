@@ -134,6 +134,8 @@ class MainActivity : Activity() {
     private lateinit var etEnte: EditText
     private lateinit var etProvv: android.widget.AutoCompleteTextView
     private lateinit var etNote: EditText
+    private lateinit var extraBox: LinearLayout
+    private var extraCens: CampiExtra? = null
     private val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val syncListener: () -> Unit = {
         uiHandler.post {
@@ -488,6 +490,7 @@ class MainActivity : Activity() {
         btnAltri = button("MOSTRA ALTRI DATI ▸", Color.WHITE, GREY, 0xFFBDBDBD.toInt(), height = 50, size = 15f)
         btnAltri.setOnClickListener {
             val vis = altriBox.visibility != View.VISIBLE
+            if (vis && extraCens == null) ricreaExtra()   // con gli elenchi più recenti ricevuti dal portale
             altriBox.visibility = if (vis) View.VISIBLE else View.GONE
             btnAltri.text = if (vis) "NASCONDI ALTRI DATI ▾" else "MOSTRA ALTRI DATI ▸"
         }
@@ -499,10 +502,14 @@ class MainActivity : Activity() {
         etModello = campo("Modello", "es. Panda", altriBox)
         etColore = campo("Colore", "es. Bianco", altriBox)
         spTipo = spinnerTipi(null, altriBox)
-        etPratica = campo("N. pratica / verbale", "", altriBox)
-        etEnte = campo("Ente", "es. Prefettura di Milano", altriBox)
+        etPratica = campo("N. verbale", "", altriBox)
+        etEnte = campo("Autorità (organo accertatore)", "es. P.L. Milano 4", altriBox)
         etProvv = campoProvvedimento(null, altriBox)
         etNote = campo("Note", "danni, chiavi, documenti a bordo…", altriBox, multilinea = true)
+        // dati in più della scheda (verbale, traino, stato del veicolo, ...): sezioni ripiegabili, facoltative
+        extraBox = LinearLayout(this)
+        extraBox.orientation = LinearLayout.VERTICAL
+        altriBox.addView(extraBox)
         col.addView(altriBox)
 
         // 5. Data di uscita (facoltativa)
@@ -620,6 +627,10 @@ class MainActivity : Activity() {
         last.modello?.let { etModello.setText(it) }
         last.colore?.let { etColore.setText(it) }
         last.tipoId?.let { id -> val i = ServerConfig(this).tipi().indexOfFirst { it.first == id }; if (i >= 0) spTipo.setSelection(i + 1) }
+        // anche telaio e immatricolazione: sono dati del mezzo
+        if (extraCens == null) ricreaExtra()
+        val ex = SchedaExtra.leggi(last.extra)
+        for (k in listOf("telaio", "data_immatricolazione", "paese_immatricolazione")) SchedaExtra.valore(ex, k).takeIf { it.isNotEmpty() }?.let { extraCens?.imposta(k, it) }
         altriBox.visibility = View.VISIBLE
         btnAltri.text = "NASCONDI ALTRI DATI ▾"
         toast("Dati del mezzo ricompilati: controllali prima di salvare")
@@ -780,9 +791,12 @@ class MainActivity : Activity() {
     }
 
     private fun testoCampo(e: EditText): String? = e.text.toString().trim().ifEmpty { null }
+    /** (Ri)costruisce le sezioni dei dati in più del censimento, vuote, con gli elenchi attuali */
+    private fun ricreaExtra() { extraBox.removeAllViews(); extraCens = CampiExtra(extraBox, org.json.JSONObject()) }
     private fun tipoScelto(sp: android.widget.Spinner): Pair<Int, String>? = ServerConfig(this).tipi().getOrNull(sp.selectedItemPosition - 1)
     private fun altriCompilati(): Boolean = ::etMarca.isInitialized &&
-        listOf(etMarca, etModello, etColore, etPratica, etEnte, etProvv, etNote).any { it.text.isNotBlank() } || (::spTipo.isInitialized && spTipo.selectedItemPosition > 0)
+        listOf(etMarca, etModello, etColore, etPratica, etEnte, etProvv, etNote).any { it.text.isNotBlank() } || (::spTipo.isInitialized && spTipo.selectedItemPosition > 0) ||
+        (extraCens?.leggi()?.length() ?: 0) > 0
 
     private fun doSave(targa: String, z: String, f: File, uscita: LocalDate?, custode: Custode) {
         saving = true
@@ -792,7 +806,8 @@ class MainActivity : Activity() {
         val base = Censimento(0, targa, z, "", "", "", "", 0, dataUscita = uscita?.format(D_FMT), uuid = java.util.UUID.randomUUID().toString(),
             marca = testoCampo(etMarca), modello = testoCampo(etModello), colore = testoCampo(etColore), tipoId = tipo?.first, tipoNome = tipo?.second,
             pratica = testoCampo(etPratica), ente = testoCampo(etEnte), provvedimento = testoCampo(etProvv), note = testoCampo(etNote),
-            custodeId = custode.id, custode = custode.nome)
+            custodeId = custode.id, custode = custode.nome,
+            extra = extraCens?.leggi()?.takeIf { it.length() > 0 }?.toString())
         Thread {
             try {
                 val now = LocalDateTime.now()
@@ -812,6 +827,7 @@ class MainActivity : Activity() {
                     etTarga.setText("")
                     listOf(etMarca, etModello, etColore, etPratica, etEnte, etProvv, etNote).forEach { it.setText("") }
                     spTipo.setSelection(0)
+                    if (extraCens != null) ricreaExtra()
                     updatePreview()
                     refreshCounts()
                     SyncJobService.schedule(this)
@@ -966,9 +982,10 @@ class MainActivity : Activity() {
             if (c.dataUscita != null) "Uscito il ${c.dataUscita}" else "Nel piazzale (nessuna data di uscita)")
         listOfNotNull(c.marca, c.modello, c.colore).joinToString(" ").takeIf { it.isNotEmpty() }?.let { righe.add("Veicolo: $it") }
         c.tipoNome?.let { righe.add("Tipo: $it") }
-        c.pratica?.let { righe.add("Pratica / verbale: $it") }
-        c.ente?.let { righe.add("Ente: $it") }
-        c.provvedimento?.let { righe.add("Provvedimento: $it") }
+        c.pratica?.let { righe.add("N. verbale: $it") }
+        c.ente?.let { righe.add("Autorità: $it") }
+        c.provvedimento?.let { righe.add("Motivo di ingresso: $it") }
+        righe.addAll(SchedaExtra.righe(ServerConfig(this), c.extra))
         c.custode?.let { righe.add("Custode acquirente: $it") }
         c.note?.let { righe.add("Note: $it") }
         statoInvio(c)?.let { righe.add(it.first) }
@@ -1103,6 +1120,8 @@ class MainActivity : Activity() {
         sC.setSelection(if (iniziale < 0) 0 else iniziale)
         box.addView(sC, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         val eNo = campo("Note", "", box, c.note, multilinea = true)
+        val exPrima = SchedaExtra.leggi(c.extra)
+        val ex = CampiExtra(box, exPrima)
         AlertDialog.Builder(this).setTitle("Correggi ${c.targa}").setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("SALVA") { _, _ ->
                 val nuovaTarga = eT.text.toString().trim().uppercase()
@@ -1127,6 +1146,12 @@ class MainActivity : Activity() {
                 val nuovoCustode = if (pos >= 0) custodi.getOrNull(pos) else null
                 if (nuovoCustode?.id != null && nuovoCustode.id != c.custodeId) {
                     v.put("custode_id", nuovoCustode.id); v.put("custode", nuovoCustode.nome); j.put("custode_id", nuovoCustode.id)
+                }
+                val exDopo = ex.leggi()
+                val dEx = SchedaExtra.differenze(exPrima, exDopo)
+                if (dEx.length() > 0) {
+                    dEx.keys().forEach { k -> j.put(k, dEx.get(k)) }
+                    if (exDopo.length() > 0) v.put("extra", exDopo.toString()) else v.putNull("extra")
                 }
                 if (j.length() == 0) { toast("Nessuna modifica"); return@setPositiveButton }
                 db.aggiorna(c.id, v)
@@ -1411,9 +1436,9 @@ class MainActivity : Activity() {
     }
 
     private fun campoProvvedimento(valore: String?, parent: LinearLayout): android.widget.AutoCompleteTextView {
-        etichetta("Provvedimento", parent)
+        etichetta("Motivo di ingresso", parent)
         val e = android.widget.AutoCompleteTextView(this)
-        stileCampo(e, "es. Sequestro")
+        stileCampo(e, "es. affidato art.213 co.5")
         e.setSingleLine(true)
         e.threshold = 0
         e.setAdapter(android.widget.ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, ServerConfig(this).provvedimenti))
@@ -1432,6 +1457,115 @@ class MainActivity : Activity() {
         sp.setSelection(tipi.indexOfFirst { it.first == scelto } + 1)
         parent.addView(sp, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         return sp
+    }
+
+    /* ---------- dati in più della scheda (app 1.10): sezioni ripiegabili, tutti facoltativi ---------- */
+    private inner class CampiExtra(parent: LinearLayout, iniziale: org.json.JSONObject) {
+        private val cfg = ServerConfig(this@MainActivity)
+        private val letture = LinkedHashMap<String, () -> String>()   // chiave → valore attuale ("" = vuoto)
+        private val tipi = HashMap<String, TipoCampo>()
+        private val pulizie = ArrayList<() -> Unit>()
+        private val impostazioni = HashMap<String, (String) -> Unit>()
+
+        init {
+            for (s in SchedaExtra.sezioni(cfg)) {
+                val corpo = LinearLayout(this@MainActivity)
+                corpo.orientation = LinearLayout.VERTICAL
+                corpo.visibility = View.GONE
+                corpo.setPadding(dp(8), 0, 0, dp(6))
+                val n = s.campi.count { SchedaExtra.valore(iniziale, it.chiave).isNotEmpty() }
+                val titolo = s.titolo + (if (n > 0) "  ·  $n di ${s.campi.size} compilati" else "")
+                val testa = text("▸ $titolo", 15f, INK, true)
+                testa.setPadding(0, dp(14), 0, dp(6))
+                testa.setOnClickListener {
+                    val apri = corpo.visibility != View.VISIBLE
+                    corpo.visibility = if (apri) View.VISIBLE else View.GONE
+                    testa.text = (if (apri) "▾ " else "▸ ") + titolo
+                }
+                parent.addView(testa); parent.addView(corpo)
+                for (c in s.campi) aggiungi(c, corpo, SchedaExtra.valore(iniziale, c.chiave))
+            }
+        }
+
+        private fun aggiungi(c: CampoExtra, box: LinearLayout, v0: String) {
+            tipi[c.chiave] = c.tipo
+            when (c.tipo) {
+                TipoCampo.ELENCO, TipoCampo.SINO -> {
+                    etichetta(c.etichetta, box)
+                    val valori = if (c.tipo == TipoCampo.SINO) listOf("si", "no")
+                        else cfg.voci(c.elenco ?: "").let { l -> if (v0.isNotEmpty() && l.none { it.equals(v0, true) }) l + v0 else l }
+                    val nomi = listOf("—") + valori.map { if (c.tipo == TipoCampo.SINO) (if (it == "si") "Sì" else "No") else it }
+                    val sp = android.widget.Spinner(this@MainActivity)
+                    sp.adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, nomi)
+                    sp.background = shape(Color.WHITE, 8, LINE_STRONG, 1)
+                    sp.setSelection(valori.indexOfFirst { it.equals(v0, true) } + 1)
+                    box.addView(sp, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+                    letture[c.chiave] = { if (sp.selectedItemPosition <= 0) "" else valori[sp.selectedItemPosition - 1] }
+                    pulizie.add { sp.setSelection(0) }
+                    impostazioni[c.chiave] = { v -> sp.setSelection(valori.indexOfFirst { it.equals(v, true) } + 1) }
+                }
+                TipoCampo.DATA, TipoCampo.ORA -> {
+                    etichetta(c.etichetta, box)
+                    val e = EditText(this@MainActivity)
+                    stileCampo(e, if (c.tipo == TipoCampo.DATA) "tocca per scegliere la data" else "tocca per scegliere l'ora")
+                    e.isFocusable = false
+                    var valore = v0      // DATA: aaaa-mm-gg, ORA: hh:mm
+                    val mostra = {
+                        e.setText(if (valore.isEmpty()) "" else if (c.tipo == TipoCampo.DATA)
+                            (try { LocalDate.parse(valore).format(D_FMT) } catch (x: Exception) { valore }) else valore)
+                    }
+                    mostra()
+                    e.setOnClickListener {
+                        if (c.tipo == TipoCampo.DATA) {
+                            val d = try { LocalDate.parse(valore) } catch (x: Exception) { LocalDate.now() }
+                            val dlg = DatePickerDialog(this@MainActivity, { _, y, m, g -> valore = LocalDate.of(y, m + 1, g).toString(); mostra() }, d.year, d.monthValue - 1, d.dayOfMonth)
+                            dlg.setButton(DialogInterface.BUTTON_NEUTRAL, "CANCELLA") { _, _ -> valore = ""; mostra() }
+                            dlg.show()
+                        } else {
+                            val p = valore.split(':')
+                            val dlg = android.app.TimePickerDialog(this@MainActivity, { _, h, mi -> valore = "%02d:%02d".format(h, mi); mostra() },
+                                p.getOrNull(0)?.toIntOrNull() ?: 12, p.getOrNull(1)?.toIntOrNull() ?: 0, true)
+                            dlg.setButton(DialogInterface.BUTTON_NEUTRAL, "CANCELLA") { _, _ -> valore = ""; mostra() }
+                            dlg.show()
+                        }
+                    }
+                    box.addView(e)
+                    letture[c.chiave] = { valore }
+                    pulizie.add { valore = ""; mostra() }
+                    impostazioni[c.chiave] = { v -> valore = v; mostra() }
+                }
+                else -> {
+                    val e = campo(c.etichetta, "", box, v0.ifEmpty { null })
+                    when {
+                        c.tipo == TipoCampo.INTERO -> e.inputType = InputType.TYPE_CLASS_NUMBER
+                        c.tipo == TipoCampo.DECIMALE -> e.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                        c.chiave == "telaio" -> e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                    }
+                    letture[c.chiave] = { e.text.toString().trim() }
+                    pulizie.add { e.setText("") }
+                    impostazioni[c.chiave] = { v -> e.setText(v) }
+                }
+            }
+        }
+
+        /** Valori compilati, con le chiavi e i formati dell'API del portale */
+        fun leggi(): org.json.JSONObject {
+            val o = org.json.JSONObject(); val sc = org.json.JSONObject()
+            for ((k, f) in letture) {
+                val v = f()
+                if (v.isEmpty()) continue
+                val valore: Any = when (tipi[k]) {
+                    TipoCampo.INTERO -> v.toIntOrNull() ?: v
+                    TipoCampo.DECIMALE -> v.replace(',', '.').toDoubleOrNull() ?: v
+                    else -> v
+                }
+                if (k.startsWith("scheda.")) sc.put(k.substring(7), valore) else o.put(k, valore)
+            }
+            if (sc.length() > 0) o.put("scheda", sc)
+            return o
+        }
+        fun svuota() = pulizie.forEach { it() }
+        fun imposta(k: String, v: String) { impostazioni[k]?.invoke(v) }
     }
 
     /* ---------- scheda PORTALE ---------- */

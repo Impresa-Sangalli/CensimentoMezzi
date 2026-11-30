@@ -88,6 +88,8 @@ object SyncEngine {
         if (p.length() > 0) cfg.provvedimenti = (0 until p.length()).map { p.getString(it) }
         cfg.nomeTelefono = j.optJSONObject("dispositivo")?.optString("nome") ?: cfg.nomeTelefono
         j.optJSONArray("custodi")?.let { cfg.custodiJson = it.toString() }
+        j.optJSONObject("elenchi")?.let { cfg.elenchiJson = it.toString() }
+        j.optJSONObject("campi_scheda")?.let { cfg.campiSchedaJson = it.toString() }
     }
 
     /* ---------- invio ---------- */
@@ -131,6 +133,7 @@ object SyncEngine {
         .put("pratica_numero", c.pratica ?: JSONObject.NULL).put("ente", c.ente ?: JSONObject.NULL)
         .put("provvedimento", c.provvedimento ?: JSONObject.NULL).put("note", c.note ?: JSONObject.NULL)
         .apply { c.custodeId?.let { put("custode_id", it) } }   // senza: lo assegna il portale
+        .apply { SchedaExtra.nelCorpo(c.extra, this) }             // dati in più della scheda (facoltativi)
 
     /* ---------- ricezione ---------- */
     private fun ricevi(srv: Server, db: Db, cfg: ServerConfig) {
@@ -164,6 +167,7 @@ object SyncEngine {
             fotoIds = (0 until foto.length()).map { foto.getJSONObject(it).getLong("id") },
             sulServer = true,
             custodeId = if (p.isNull("custode_id")) null else p.optInt("custode_id"), custode = testo(p, "custode"),
+            extra = SchedaExtra.daPortale(p),
         )
     }
 }

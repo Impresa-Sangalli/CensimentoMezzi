@@ -36,6 +36,7 @@ data class Censimento(
     val sulServer: Boolean = false,
     val custodeId: Int? = null,      // custode acquirente (id sul portale; null = lo assegna il portale)
     val custode: String? = null,
+    val extra: String? = null,       // dati in più della scheda (JSON con le chiavi dell'API del portale), app 1.10
 )
 
 /** Operazione in attesa di invio al sito. */
@@ -52,7 +53,7 @@ object TipoOp {
 }
 
 /** Archivio locale (SQLite): funziona anche senza rete. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db", null, 6) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db", null, 7) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -75,6 +76,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
         db.execSQL("CREATE INDEX idx_targa ON censimenti(targa)")
         aggiungiV5(db)
         aggiungiV6(db)
+        aggiungiV7(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldV: Int, newV: Int) {
@@ -97,6 +99,12 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
             }
         }
         if (oldV < 6) aggiungiV6(db)
+        if (oldV < 7) aggiungiV7(db)
+    }
+
+    /** Versione 7 (app 1.10): dati in più della scheda (verbale, traino, stato del veicolo, ...). */
+    private fun aggiungiV7(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE censimenti ADD COLUMN extra TEXT")
     }
 
     /** Versione 6 (app 1.9): custode acquirente. */
@@ -143,6 +151,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
         str(cur, "foto_ids")?.split(',')?.mapNotNull { it.trim().toLongOrNull() } ?: emptyList(),
         cur.getInt(cur.getColumnIndexOrThrow("sul_server")) != 0,
         str(cur, "custode_id")?.toIntOrNull(), str(cur, "custode"),
+        str(cur, "extra"),
     )
 
     private fun query(where: String?, args: Array<String>?, order: String, limit: String? = null): List<Censimento> {
@@ -170,6 +179,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
         v.put("foto_ids", c.fotoIds.joinToString(","))
         if (c.custodeId == null) v.putNull("custode_id") else v.put("custode_id", c.custodeId)
         v.put("custode", c.custode)
+        v.put("extra", c.extra)
         return v
     }
 
