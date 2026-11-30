@@ -34,6 +34,8 @@ data class Censimento(
     val note: String? = null,
     val fotoIds: List<Long> = emptyList(),   // foto presenti sul sito
     val sulServer: Boolean = false,
+    val custodeId: Int? = null,      // custode acquirente (id sul portale; null = lo assegna il portale)
+    val custode: String? = null,
 )
 
 /** Operazione in attesa di invio al sito. */
@@ -50,7 +52,7 @@ object TipoOp {
 }
 
 /** Archivio locale (SQLite): funziona anche senza rete. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db", null, 5) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db", null, 6) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -72,6 +74,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
         )
         db.execSQL("CREATE INDEX idx_targa ON censimenti(targa)")
         aggiungiV5(db)
+        aggiungiV6(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldV: Int, newV: Int) {
@@ -93,6 +96,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
                 }
             }
         }
+        if (oldV < 6) aggiungiV6(db)
+    }
+
+    /** Versione 6 (app 1.9): custode acquirente. */
+    private fun aggiungiV6(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE censimenti ADD COLUMN custode_id INTEGER")
+        db.execSQL("ALTER TABLE censimenti ADD COLUMN custode TEXT")
     }
 
     /** Versione 5 (app 1.5): dati facoltativi, collegamento al sito, coda di invio. */
@@ -132,6 +142,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
         str(cur, "pratica"), str(cur, "ente"), str(cur, "provvedimento"), str(cur, "note"),
         str(cur, "foto_ids")?.split(',')?.mapNotNull { it.trim().toLongOrNull() } ?: emptyList(),
         cur.getInt(cur.getColumnIndexOrThrow("sul_server")) != 0,
+        str(cur, "custode_id")?.toIntOrNull(), str(cur, "custode"),
     )
 
     private fun query(where: String?, args: Array<String>?, order: String, limit: String? = null): List<Censimento> {
@@ -157,6 +168,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
         v.put("tipo_nome", c.tipoNome); v.put("pratica", c.pratica); v.put("ente", c.ente)
         v.put("provvedimento", c.provvedimento); v.put("note", c.note)
         v.put("foto_ids", c.fotoIds.joinToString(","))
+        if (c.custodeId == null) v.putNull("custode_id") else v.put("custode_id", c.custodeId)
+        v.put("custode", c.custode)
         return v
     }
 

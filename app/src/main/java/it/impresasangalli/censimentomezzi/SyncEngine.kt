@@ -87,6 +87,7 @@ object SyncEngine {
         val p = j.optJSONArray("provvedimenti") ?: JSONArray()
         if (p.length() > 0) cfg.provvedimenti = (0 until p.length()).map { p.getString(it) }
         cfg.nomeTelefono = j.optJSONObject("dispositivo")?.optString("nome") ?: cfg.nomeTelefono
+        j.optJSONArray("custodi")?.let { cfg.custodiJson = it.toString() }
     }
 
     /* ---------- invio ---------- */
@@ -129,6 +130,7 @@ object SyncEngine {
         .put("tipo_veicolo_id", c.tipoId ?: JSONObject.NULL)
         .put("pratica_numero", c.pratica ?: JSONObject.NULL).put("ente", c.ente ?: JSONObject.NULL)
         .put("provvedimento", c.provvedimento ?: JSONObject.NULL).put("note", c.note ?: JSONObject.NULL)
+        .apply { c.custodeId?.let { put("custode_id", it) } }   // senza: lo assegna il portale
 
     /* ---------- ricezione ---------- */
     private fun ricevi(srv: Server, db: Db, cfg: ServerConfig) {
@@ -161,6 +163,7 @@ object SyncEngine {
             pratica = testo(p, "pratica_numero"), ente = testo(p, "ente"), provvedimento = testo(p, "provvedimento"), note = testo(p, "note"),
             fotoIds = (0 until foto.length()).map { foto.getJSONObject(it).getLong("id") },
             sulServer = true,
+            custodeId = if (p.isNull("custode_id")) null else p.optInt("custode_id"), custode = testo(p, "custode"),
         )
     }
 }

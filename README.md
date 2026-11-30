@@ -5,7 +5,7 @@ Funziona **senza internet** e salva tutto sul telefono (database interno + foto 
 
 | | |
 |---|---|
-| Versione | 1.8 (`versionCode` 9) |
+| Versione | 1.9 (`versionCode` 10) |
 | Package | `it.impresasangalli.censimentomezzi` |
 | Android | 8.0 o superiore (`minSdk` 26, `targetSdk` 34) |
 | Linguaggio | Kotlin, solo componenti standard di Android (niente Jetpack Compose né librerie esterne) |
@@ -152,6 +152,10 @@ L'app è lo strumento operativo nel piazzale:
   l'invio riparte, oppure lo **scarta indicando il motivo**, che finisce nel registro attività del portale;
 - **rientro**: se la targa è già stata nel piazzale ed è uscita, il modulo mostra i dati dell'ultima volta e il pulsante
   «Usa i dati del mezzo» ricompila marca, modello, colore e tipo.
+- **custode acquirente** (dalla 1.9): dopo «SALVA CENSIMENTO» si sceglie il custode acquirente tra quelli validi alla data di
+  entrata (elenco e date di validità gestiti dal portale, *Impostazioni › Zone, tipi e custodi*). La scelta è obbligatoria (ANNULLA
+  = non salva) ed è già selezionata se c'è un solo custode valido; si cambia da «Correggi i dati». Telefono mai sincronizzato:
+  propone Impresa Sangalli Giancarlo & C. S.r.l.
 
 **Collegare un telefono** (una volta, a cura dell'amministratore): sul portale *Controlli › Telefoni › Nuovo telefono* →
 nell'app scheda **PORTALE › Collega al portale** (protetto da un PIN amministratore, scelto al primo uso) → inserire il codice

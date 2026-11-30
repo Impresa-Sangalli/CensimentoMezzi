@@ -31,6 +31,12 @@ import javax.net.ssl.SSLException
  * Il telefono si collega una volta con il codice di attivazione generato dall'ufficio e riceve un token,
  * conservato cifrato con una chiave del Keystore Android.
  */
+/** Custode acquirente ricevuto dal portale. id null = elenco non ancora ricevuto (lo assegna il portale). */
+data class Custode(val id: Int?, val nome: String, val dal: java.time.LocalDate?, val al: java.time.LocalDate?) {
+    fun validoIl(d: java.time.LocalDate) = (dal == null || !d.isBefore(dal)) && (al == null || !d.isAfter(al))
+}
+const val CUSTODE_PREDEFINITO = "Impresa Sangalli Giancarlo & C. S.r.l."
+
 class ServerConfig(ctx: Context) {
     companion object {
         const val URL_PREDEFINITO = "https://edepositeria.impresasangalli.it"
@@ -57,6 +63,22 @@ class ServerConfig(ctx: Context) {
     var provvedimenti: List<String>
         get() = p.getString("provv", null)?.split('|')?.filter { it.isNotBlank() } ?: listOf("Sequestro", "Fermo amministrativo", "Rimozione", "Confisca", "Custodia", "Altro")
         set(v) { put("provv", v.joinToString("|")) }
+    // custodi acquirenti con le date di validità (dal/al vuote = senza limite)
+    var custodiJson: String? get() = p.getString("custodi", null); set(v) { put("custodi", v) }
+    fun custodi(): List<Custode> = try {
+        val a = JSONArray(custodiJson ?: "[]")
+        (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+            fun data(k: String) = if (o.isNull(k)) null else try { java.time.LocalDate.parse(o.getString(k)) } catch (e: Exception) { null }
+            Custode(o.getInt("id"), o.getString("nome"), data("valido_dal"), data("valido_al"))
+        }
+    } catch (e: Exception) { emptyList() }
+    /** Custodi validi alla data di entrata; se il telefono non ha ancora ricevuto l'elenco, Impresa Sangalli (id assegnato dal portale). */
+    fun custodiValidi(d: java.time.LocalDate): List<Custode> {
+        val tutti = custodi()
+        if (tutti.isEmpty()) return listOf(Custode(null, CUSTODE_PREDEFINITO, null, null))
+        return tutti.filter { it.validoIl(d) }.ifEmpty { tutti }
+    }
+
     fun tipi(): List<Pair<Int, String>> = try {
         val a = JSONArray(tipiJson ?: "[]")
         (0 until a.length()).map { a.getJSONObject(it).let { o -> o.getInt("id") to o.getString("nome") } }

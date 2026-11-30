@@ -756,7 +756,27 @@ class MainActivity : Activity() {
         }
         tvErr.visibility = View.GONE
         val uscita = dataUscita
-        withStorage { doSave(targa, zona!!, f!!, uscita) }
+        // custode acquirente: scelta obbligatoria, poi il salvataggio
+        scegliCustode(targa) { custode -> withStorage { doSave(targa, zona!!, f!!, uscita, custode) } }
+    }
+
+    /** Custode acquirente del mezzo, scelto dopo «Salva censimento» tra quelli validi alla data di entrata (oggi).
+     *  Obbligatorio: con ANNULLA il censimento non viene salvato. Con un solo custode valido è già selezionato. */
+    private fun scegliCustode(targa: String, onScelto: (Custode) -> Unit) {
+        val opzioni = ServerConfig(this).custodiValidi(LocalDate.now())
+        var scelto = if (opzioni.size == 1) 0 else -1
+        btnSalva.isEnabled = false
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Custode acquirente · $targa")
+            .setSingleChoiceItems(opzioni.map { it.nome }.toTypedArray(), scelto) { d, i ->
+                scelto = i
+                (d as AlertDialog).getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = true
+            }
+            .setPositiveButton("SALVA CENSIMENTO") { _, _ -> if (scelto >= 0) onScelto(opzioni[scelto]) }
+            .setNegativeButton("ANNULLA", null)
+            .setOnDismissListener { if (!saving) btnSalva.isEnabled = true }
+            .show()
+        dlg.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = scelto >= 0
     }
 
     private fun testoCampo(e: EditText): String? = e.text.toString().trim().ifEmpty { null }
@@ -764,14 +784,15 @@ class MainActivity : Activity() {
     private fun altriCompilati(): Boolean = ::etMarca.isInitialized &&
         listOf(etMarca, etModello, etColore, etPratica, etEnte, etProvv, etNote).any { it.text.isNotBlank() } || (::spTipo.isInitialized && spTipo.selectedItemPosition > 0)
 
-    private fun doSave(targa: String, z: String, f: File, uscita: LocalDate?) {
+    private fun doSave(targa: String, z: String, f: File, uscita: LocalDate?, custode: Custode) {
         saving = true
         btnSalva.isEnabled = false
         btnSalva.text = "SALVATAGGIO…"
         val tipo = tipoScelto(spTipo)
         val base = Censimento(0, targa, z, "", "", "", "", 0, dataUscita = uscita?.format(D_FMT), uuid = java.util.UUID.randomUUID().toString(),
             marca = testoCampo(etMarca), modello = testoCampo(etModello), colore = testoCampo(etColore), tipoId = tipo?.first, tipoNome = tipo?.second,
-            pratica = testoCampo(etPratica), ente = testoCampo(etEnte), provvedimento = testoCampo(etProvv), note = testoCampo(etNote))
+            pratica = testoCampo(etPratica), ente = testoCampo(etEnte), provvedimento = testoCampo(etProvv), note = testoCampo(etNote),
+            custodeId = custode.id, custode = custode.nome)
         Thread {
             try {
                 val now = LocalDateTime.now()
@@ -795,7 +816,7 @@ class MainActivity : Activity() {
                     refreshCounts()
                     SyncJobService.schedule(this)
                     refreshSyncStatus()
-                    tvLast.text = "✓ Ultimo salvato: $targa · zona $z · ${now.format(T_FMT)}\nFoto: ${saved.name}"
+                    tvLast.text = "✓ Ultimo salvato: $targa · zona $z · ${now.format(T_FMT)}\nCustode acquirente: ${custode.nome}\nFoto: ${saved.name}"
                     tvLast.visibility = View.VISIBLE
                     toast("Censimento salvato: ${saved.name}")
                     // la zona resta selezionata per velocizzare il censimento della stessa area
@@ -948,6 +969,7 @@ class MainActivity : Activity() {
         c.pratica?.let { righe.add("Pratica / verbale: $it") }
         c.ente?.let { righe.add("Ente: $it") }
         c.provvedimento?.let { righe.add("Provvedimento: $it") }
+        c.custode?.let { righe.add("Custode acquirente: $it") }
         c.note?.let { righe.add("Note: $it") }
         statoInvio(c)?.let { righe.add(it.first) }
         box.addView(text(righe.joinToString("\n"), 16f, Color.BLACK))
@@ -1067,7 +1089,20 @@ class MainActivity : Activity() {
         val eMa = campo("Marca", "", box, c.marca); val eMo = campo("Modello", "", box, c.modello); val eCo = campo("Colore", "", box, c.colore)
         val sT = spinnerTipi(c.tipoId, box)
         val ePr = campo("N. pratica / verbale", "", box, c.pratica); val eEn = campo("Ente", "", box, c.ente)
-        val ePv = campoProvvedimento(c.provvedimento, box); val eNo = campo("Note", "", box, c.note, multilinea = true)
+        val ePv = campoProvvedimento(c.provvedimento, box)
+        // custode acquirente: quelli validi alla data di entrata, più quello già assegnato
+        val entrata = try { LocalDate.parse(c.data, D_FMT) } catch (e: Exception) { LocalDate.now() }
+        val custodi = ServerConfig(this).custodiValidi(entrata).let { l ->
+            if (c.custodeId != null && l.none { it.id == c.custodeId }) l + Custode(c.custodeId, c.custode ?: "Custode attuale", null, null) else l }
+        val iniziale = if (c.custodeId == null) -1 else custodi.indexOfFirst { it.id == c.custodeId }
+        val offset = if (iniziale < 0) 1 else 0
+        etichetta("Custode acquirente", box)
+        val sC = android.widget.Spinner(this)
+        sC.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, (if (offset == 1) listOf(c.custode ?: "—") else emptyList()) + custodi.map { it.nome })
+        sC.background = shape(Color.WHITE, 8, LINE_STRONG, 1)
+        sC.setSelection(if (iniziale < 0) 0 else iniziale)
+        box.addView(sC, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        val eNo = campo("Note", "", box, c.note, multilinea = true)
         AlertDialog.Builder(this).setTitle("Correggi ${c.targa}").setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("SALVA") { _, _ ->
                 val nuovaTarga = eT.text.toString().trim().uppercase()
@@ -1087,6 +1122,11 @@ class MainActivity : Activity() {
                 if (c.tipoId != tipo?.first) {
                     if (tipo == null) { v.putNull("tipo_id"); v.putNull("tipo_nome") } else { v.put("tipo_id", tipo.first); v.put("tipo_nome", tipo.second) }
                     j.put("tipo_veicolo_id", tipo?.first ?: org.json.JSONObject.NULL)
+                }
+                val pos = sC.selectedItemPosition - offset
+                val nuovoCustode = if (pos >= 0) custodi.getOrNull(pos) else null
+                if (nuovoCustode?.id != null && nuovoCustode.id != c.custodeId) {
+                    v.put("custode_id", nuovoCustode.id); v.put("custode", nuovoCustode.nome); j.put("custode_id", nuovoCustode.id)
                 }
                 if (j.length() == 0) { toast("Nessuna modifica"); return@setPositiveButton }
                 db.aggiorna(c.id, v)
