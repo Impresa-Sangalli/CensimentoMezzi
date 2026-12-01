@@ -68,6 +68,17 @@ class ServerConfig(ctx: Context) {
     // elenchi della scheda e voci dello stato del veicolo (app 1.10): vedi SchedaExtra
     var elenchiJson: String? get() = p.getString("elenchi", null); set(v) { put("elenchi", v) }
     var campiSchedaJson: String? get() = p.getString("campiScheda", null); set(v) { put("campiScheda", v) }
+    // allegati (app 1.11): categorie, dimensione massima e tipi di file accettati dal portale
+    var categorieAllegatoJson: String? get() = p.getString("categorieAllegato", null); set(v) { put("categorieAllegato", v) }
+    var allegatiMaxMb: Int get() = p.getInt("allegatiMaxMb", Allegati.MAX_MB_PREDEFINITO); set(v) { p.edit().putInt("allegatiMaxMb", v).commit() }
+    var allegatiTipi: List<String>
+        get() = p.getString("allegatiTipi", null)?.split(',')?.filter { it.isNotBlank() } ?: Allegati.TIPI_PREDEFINITI
+        set(v) { put("allegatiTipi", v.joinToString(",")) }
+    /** Categorie degli allegati: (codice, nome). */
+    fun categorieAllegato(): List<Pair<String, String>> = try {
+        val a = JSONArray(categorieAllegatoJson ?: "[]")
+        (0 until a.length()).map { a.getJSONObject(it).let { o -> o.getString("codice") to o.getString("nome") } }
+    } catch (e: Exception) { emptyList() }.ifEmpty { Allegati.CATEGORIE_PREDEFINITE }
     fun custodi(): List<Custode> = try {
         val a = JSONArray(custodiJson ?: "[]")
         (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
@@ -164,7 +175,11 @@ class Server(private val ctx: Context) {
     }
 
     /** Invio di una foto JPEG in multipart/form-data. */
-    fun postFoto(percorso: String, campi: Map<String, String>, nomeFile: String, dati: ByteArray): JSONObject {
+    fun postFoto(percorso: String, campi: Map<String, String>, nomeFile: String, dati: ByteArray): JSONObject =
+        postFile(percorso, campi, nomeFile, "image/jpeg", dati)
+
+    /** Invio di un file in multipart/form-data (campo "file"); il nome può contenere lettere accentate (UTF-8). */
+    fun postFile(percorso: String, campi: Map<String, String>, nomeFile: String, tipo: String, dati: ByteArray): JSONObject {
         val c = apri("POST", percorso)
         val confine = "----CensimentoMezzi" + System.currentTimeMillis()
         val corpo = ByteArrayOutputStream()
@@ -173,7 +188,8 @@ class Server(private val ctx: Context) {
                 o.writeBytes("--$confine\r\nContent-Disposition: form-data; name=\"$k\"\r\n\r\n")
                 o.write(v.toByteArray(Charsets.UTF_8)); o.writeBytes("\r\n")
             }
-            o.writeBytes("--$confine\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$nomeFile\"\r\nContent-Type: image/jpeg\r\n\r\n")
+            val nome = nomeFile.replace(Regex("[\"\r\n]"), "_")
+            o.write("--$confine\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$nome\"\r\nContent-Type: $tipo\r\n\r\n".toByteArray(Charsets.UTF_8))
             o.write(dati); o.writeBytes("\r\n--$confine--\r\n")
         }
         val b = corpo.toByteArray()
@@ -195,6 +211,23 @@ class Server(private val ctx: Context) {
             val tmp = File(dir, "${id}_$lato.part")
             c.inputStream.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
             tmp.renameTo(f)
+        } finally {
+            c.disconnect()
+        }
+        return f
+    }
+
+    /** Scarica un allegato nella cache dell'app (cartella "allegati"); restituisce il file. */
+    fun scaricaAllegato(id: Long, nome: String): File {
+        val dir = Allegati.cacheDir(ctx)
+        val f = File(dir, "${id}_${Allegati.nomeSicuro(nome)}")
+        if (f.exists() && f.length() > 0) return f
+        val c = apri("GET", "allegati/$id")
+        try {
+            if (c.responseCode != 200) throw ErroreServer(c.responseCode, "allegato", "Allegato non disponibile sul portale")
+            val tmp = File(dir, "$id.part")
+            c.inputStream.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
+            if (!tmp.renameTo(f)) throw IOException("Impossibile salvare l'allegato")
         } finally {
             c.disconnect()
         }

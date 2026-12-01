@@ -59,6 +59,10 @@ class MainActivity : Activity() {
         private const val REQ_CAMERA = 1
         private const val REQ_PERM_CAMERA = 2
         private const val REQ_PERM_STORAGE = 3
+        // allegati (app 1.11): fotocamera e scelta file separate dalla foto del censimento
+        private const val REQ_CAMERA_DOC = 4
+        private const val REQ_FILE_DOC = 5
+        private const val REQ_PERM_CAMERA_DOC = 6
 
         val ZONE = listOf("A", "B", "C", "D", "E", "F", "G", "H1", "H2")
 
@@ -93,6 +97,8 @@ class MainActivity : Activity() {
     private var photo: File? = null
     private var pendingPhoto: String? = null
     private var pendingStorageAction: (() -> Unit)? = null
+    private var pendingDocFoto: String? = null   // scatto di un documento in corso
+    private var allegatoPer: String? = null      // uuid del mezzo a cui va l'allegato in preparazione
     private var tab = 0
     private var saving = false
 
@@ -165,6 +171,8 @@ class MainActivity : Activity() {
             filtroElenco = savedInstanceState.getInt("filtro", 0)
             savedInstanceState.getString("photo")?.let { p -> File(p).takeIf { it.exists() }?.let { photo = it } }
             pendingPhoto = savedInstanceState.getString("pendingPhoto")
+            pendingDocFoto = savedInstanceState.getString("pendingDocFoto")
+            allegatoPer = savedInstanceState.getString("allegatoPer")
             tab = savedInstanceState.getInt("tab", 0)
         } else {
             cleanupTemp()
@@ -217,6 +225,8 @@ class MainActivity : Activity() {
         outState.putInt("filtro", filtroElenco)
         outState.putString("photo", photo?.absolutePath)
         outState.putString("pendingPhoto", pendingPhoto)
+        outState.putString("pendingDocFoto", pendingDocFoto)
+        outState.putString("allegatoPer", allegatoPer)
         outState.putInt("tab", tab)
     }
 
@@ -682,6 +692,32 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CAMERA_DOC) {
+            val p = pendingDocFoto ?: return
+            pendingDocFoto = null
+            val f = File(p); val uuid = allegatoPer
+            if (resultCode == RESULT_OK && f.exists() && f.length() > 0 && uuid != null) {
+                val targa = db.perUuid(uuid)?.targa ?: "mezzo"
+                val nome = "Documento_${targa}_${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))}.jpg"
+                allegatoScelto(uuid, nome, f.length(), { f.inputStream() }, f)
+            } else {
+                f.delete()
+                if (resultCode == RESULT_OK) toast("La fotografia non è stata acquisita, riprovare.")
+            }
+            return
+        }
+        if (requestCode == REQ_FILE_DOC) {
+            val uri = data?.data; val uuid = allegatoPer
+            if (resultCode != RESULT_OK || uri == null || uuid == null) return
+            var nome = "allegato"; var byte = 0L
+            try {
+                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { cur ->
+                    if (cur.moveToFirst()) { if (!cur.isNull(0)) nome = cur.getString(0); if (!cur.isNull(1)) byte = cur.getLong(1) }
+                }
+            } catch (e: Exception) {}
+            allegatoScelto(uuid, nome, byte, { contentResolver.openInputStream(uri) }, null)
+            return
+        }
         if (requestCode != REQ_CAMERA) return
         val p = pendingPhoto ?: return
         pendingPhoto = null
@@ -713,6 +749,10 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         when (requestCode) {
+            REQ_PERM_CAMERA_DOC -> if (granted) launchCameraDoc() else permissionDenied(
+                Manifest.permission.CAMERA,
+                "Per fotografare un documento è necessario consentire l'uso della fotocamera."
+            )
             REQ_PERM_CAMERA -> if (granted) launchCamera() else permissionDenied(
                 Manifest.permission.CAMERA,
                 "Per censire i mezzi è necessario consentire l'uso della fotocamera."
@@ -1008,6 +1048,8 @@ class MainActivity : Activity() {
             c.fotoIds.isNotEmpty() -> box.addView(text("La foto è sul portale: collegare il telefono per vederla.", 14f, GREY))
             else -> box.addView(text(if (c.uri.isNotEmpty()) "Fotografia non trovata sul telefono (forse eliminata dalla galleria)." else "Nessuna foto.", 14f, RED))
         }
+        sezioneAllegati(c, box)
+        box.addView(View(this), LinearLayout.LayoutParams(1, dp(12)))
         AlertDialog.Builder(this)
             .setTitle(c.targa)
             .setView(ScrollView(this).apply { addView(box) })
@@ -1025,9 +1067,139 @@ class MainActivity : Activity() {
         }
         voci.add("Sposta in un'altra zona" to { spostaZona(c) })
         if (!db.inAttesaDi(c.uuid)) voci.add("Correggi i dati" to { correggi(c) })
+        voci.add("Aggiungi allegato (foto di un documento o file)" to { aggiungiAllegato(c) })
         if (!c.sulServer) voci.add("Elimina dal telefono" to { confirmDelete(c) })
         AlertDialog.Builder(this).setTitle(c.targa).setItems(voci.map { it.first }.toTypedArray()) { _, i -> voci[i].second() }
             .setNegativeButton("ANNULLA", null).show()
+    }
+
+    // ------------------------------------------------------------------ allegati (app 1.11)
+
+    /** Sezione allegati della scheda: documenti del mezzo e allegati di questa entrata (compresi quelli in attesa di invio). */
+    private fun sezioneAllegati(c: Censimento, box: LinearLayout) {
+        val voci = Allegati.daJson(c.allegati) + db.allegatiInCoda(c.uuid).map { Allegati.daOperazione(it) }
+        val nomiCat = ServerConfig(this).categorieAllegato().toMap()
+        box.addView(section("ALLEGATI"))
+        if (voci.isEmpty()) { box.addView(text("Nessun allegato. Per aggiungerne uno: ALTRO… › Aggiungi allegato.", 14f, GREY)); return }
+        for ((livello, titolo) in listOf("mezzo" to "Documenti del mezzo (valgono per tutte le entrate)", "entrata" to "Allegati di questa entrata")) {
+            val l = voci.filter { it.livello == livello }
+            if (l.isEmpty()) continue
+            box.addView(text(titolo, 13f, MUTE, true).apply { setPadding(0, dp(8), 0, dp(2)) })
+            for (v in l) {
+                val quando = if (v.inCoda) " · ⏳ in attesa di invio" else v.caricatoIl?.let { " · " + it.take(10).split('-').reversed().joinToString("/") } ?: ""
+                val riga = text("${nomiCat[v.categoria] ?: v.categoria} · ${v.nome}\n${Allegati.dimensione(v.byte)}$quando", 15f, INK)
+                riga.background = ripple(shape(GRIGIO, 10, LINE, 1), false)
+                riga.setPadding(dp(12), dp(10), dp(12), dp(10))
+                riga.setOnClickListener { apriAllegato(v) }
+                box.addView(riga, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+            }
+        }
+    }
+
+    /** Tocco su un allegato: quelli in coda si aprono dal telefono, gli altri si scaricano dal portale. */
+    private fun apriAllegato(v: Allegati.Voce) {
+        if (v.inCoda) { v.percorsoLocale?.let { apriFile(FilesProvider.uriFor(FilesProvider.ROOT_CODA, File(it).name), v.mime) }; return }
+        if (!ServerConfig(this).collegato()) { toast("Collegare il telefono al portale per aprire l'allegato"); return }
+        toast("Apertura di «${v.nome}»…")
+        Thread {
+            try {
+                val f = Server(this).scaricaAllegato(v.id!!, v.nome)
+                runOnUiThread { apriFile(FilesProvider.uriFor(FilesProvider.ROOT_ALLEGATI, f.name), v.mime) }
+            } catch (e: Exception) {
+                runOnUiThread { alert("Allegato non disponibile", Server.messaggio(e)) }
+            }
+        }.start()
+    }
+
+    private fun apriFile(uri: Uri, mime: String) {
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        i.clipData = ClipData.newRawUri("allegato", uri)
+        try { startActivity(i) } catch (e: ActivityNotFoundException) {
+            alert("Nessuna app per aprirlo", "Sul telefono non c'è un'app per aprire questo tipo di file ($mime).")
+        }
+    }
+
+    /** Aggiunge un allegato al mezzo: foto di un documento oppure file scelto dal telefono. */
+    private fun aggiungiAllegato(c: Censimento) {
+        if (!ServerConfig(this).collegato()) {
+            alert("Telefono non collegato", "Gli allegati vengono inviati al portale: collegare prima il telefono (scheda PORTALE › Collega al portale).")
+            return
+        }
+        allegatoPer = c.uuid
+        AlertDialog.Builder(this).setTitle("Allegato per ${c.targa}")
+            .setItems(arrayOf("Fotografa un documento", "Scegli un file (PDF, immagine, documento)")) { _, i ->
+                if (i == 0) {
+                    if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+                        requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_PERM_CAMERA_DOC)
+                    else launchCameraDoc()
+                } else scegliFileAllegato()
+            }
+            .setNegativeButton("ANNULLA", null).show()
+    }
+
+    private fun launchCameraDoc() {
+        val f = File(FilesProvider.tmpDir(this), "documento_${System.currentTimeMillis()}.jpg")
+        val uri = FilesProvider.uriFor(FilesProvider.ROOT_TMP, f.name)
+        val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        i.putExtra(MediaStore.EXTRA_OUTPUT, uri)
+        i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        i.clipData = ClipData.newRawUri("documento", uri)
+        pendingDocFoto = f.absolutePath
+        try {
+            startActivityForResult(i, REQ_CAMERA_DOC)
+        } catch (e: ActivityNotFoundException) {
+            pendingDocFoto = null
+            alert("Fotocamera non disponibile", "Sul telefono non è presente un'app fotocamera utilizzabile.")
+        }
+    }
+
+    private fun scegliFileAllegato() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        i.putExtra(Intent.EXTRA_MIME_TYPES, Allegati.mimeDiTipi(ServerConfig(this).allegatiTipi))
+        try { startActivityForResult(i, REQ_FILE_DOC) } catch (e: ActivityNotFoundException) {
+            alert("Scelta dei file non disponibile", "Sul telefono non c'è un'app per scegliere i file.")
+        }
+    }
+
+    /** File pronto (foto del documento o file scelto): categoria, controlli di tipo e dimensione, copia nella coda e invio al portale. */
+    private fun allegatoScelto(uuid: String, nome: String, byte: Long, apri: () -> InputStream?, temporaneo: File?) {
+        val c = db.perUuid(uuid) ?: run { temporaneo?.delete(); toast("Mezzo non più presente sul telefono"); return }
+        val cfg = ServerConfig(this)
+        val ext = Allegati.estensione(nome)
+        val max = cfg.allegatiMaxMb * 1_048_576L
+        if (ext !in cfg.allegatiTipi) {
+            temporaneo?.delete()
+            alert("Tipo di file non accettato", "«$nome»: il portale accetta ${cfg.allegatiTipi.joinToString(", ") { it.uppercase() }}.")
+            return
+        }
+        if (byte > max) {
+            temporaneo?.delete()
+            alert("File troppo grande", "«$nome» è di ${Allegati.dimensione(byte)}: il massimo è ${cfg.allegatiMaxMb} MB.")
+            return
+        }
+        val cat = cfg.categorieAllegato()
+        AlertDialog.Builder(this).setTitle("Che cos'è «$nome»?")
+            .setItems(cat.map { it.second }.toTypedArray()) { _, i ->
+                Thread {
+                    val au = java.util.UUID.randomUUID().toString()
+                    val dest = File(Allegati.codaDir(this), "$au.$ext")
+                    try {
+                        (apri() ?: throw java.io.IOException("File non leggibile")).use { inp -> dest.outputStream().use { inp.copyTo(it) } }
+                        if (dest.length() == 0L) throw java.io.IOException("File vuoto")
+                        if (dest.length() > max) throw java.io.IOException("File troppo grande: il massimo è ${cfg.allegatiMaxMb} MB")
+                        db.accoda(TipoOp.ALLEGATO, c.uuid, Allegati.datiOperazione(au, cat[i].first, nome, Allegati.mimeDa(nome), dest.absolutePath))
+                        runOnUiThread { datiCambiati(); toast("«$nome» (${cat[i].second}) in invio al portale") }
+                    } catch (e: Exception) {
+                        dest.delete()
+                        runOnUiThread { alert("Allegato non salvato", e.message ?: e.toString()) }
+                    } finally {
+                        temporaneo?.delete()
+                    }
+                }.start()
+            }
+            .setNegativeButton("ANNULLA") { _, _ -> temporaneo?.delete() }
+            .setOnCancelListener { temporaneo?.delete() }
+            .show()
     }
 
     /** Invii in attesa perché la targa è già nel piazzale sul portale: l'operatore sceglie per ciascuno. */
@@ -1070,6 +1242,7 @@ class MainActivity : Activity() {
                 val o = db.operazioniInAttesa().firstOrNull { it.uuid == c.uuid }
                 val nomi = mapOf(TipoOp.INGRESSO to "entrata", TipoOp.CORREZIONE to "correzione", TipoOp.USCITA to "uscita", TipoOp.ZONA to "spostamento")
                 db.scartaOperazioni(c.uuid)
+                Allegati.pulisciCoda(this, db)
                 db.accoda(TipoOp.SCARTO, c.uuid, org.json.JSONObject().put("uuid", c.uuid).put("targa", c.targa).put("zona", c.zona)
                     .put("data_ingresso", SyncEngine.isoIngresso(c)).put("operazione", nomi[o?.tipo] ?: (o?.tipo ?: ""))
                     .put("errore", o?.errore ?: "").put("motivo", motivo))
@@ -1194,6 +1367,7 @@ class MainActivity : Activity() {
             .setPositiveButton("ELIMINA") { _, _ ->
                 if (c.uri.isNotEmpty()) PhotoStore.delete(this, c.uri)
                 db.delete(c.id)
+                Allegati.pulisciCoda(this, db)
                 refreshSyncStatus()
                 refreshList()
                 refreshCounts()
@@ -1759,7 +1933,7 @@ class MainActivity : Activity() {
     private fun mostraFallite() {
         val ko = db.operazioniFallite()
         if (ko.isEmpty()) { refreshServer(); return }
-        val nomi = mapOf(TipoOp.INGRESSO to "Entrata", TipoOp.FOTO to "Foto", TipoOp.USCITA to "Uscita", TipoOp.ZONA to "Spostamento", TipoOp.CORREZIONE to "Correzione", TipoOp.SCARTO to "Scarto")
+        val nomi = mapOf(TipoOp.INGRESSO to "Entrata", TipoOp.FOTO to "Foto", TipoOp.USCITA to "Uscita", TipoOp.ZONA to "Spostamento", TipoOp.CORREZIONE to "Correzione", TipoOp.SCARTO to "Scarto", TipoOp.ALLEGATO to "Allegato")
         val testo = ko.take(30).joinToString("\n\n") { o ->
             val targa = db.perUuid(o.uuid)?.targa ?: "?"
             "• ${nomi[o.tipo] ?: o.tipo} $targa: ${o.errore ?: "errore"}"
@@ -1770,7 +1944,7 @@ class MainActivity : Activity() {
             .setNeutralButton("SCARTA") { _, _ ->
                 AlertDialog.Builder(this).setTitle("Scartare le operazioni rifiutate?")
                     .setMessage("Non verranno più inviate al portale.")
-                    .setPositiveButton("SCARTA") { _, _ -> db.scartaFallite(); refreshServer(); refreshSyncStatus(); refreshList() }
+                    .setPositiveButton("SCARTA") { _, _ -> db.scartaFallite(); Allegati.pulisciCoda(this, db); refreshServer(); refreshSyncStatus(); refreshList() }
                     .setNegativeButton("ANNULLA", null).show()
             }
             .setNegativeButton("CHIUDI", null).show()
@@ -1780,7 +1954,7 @@ class MainActivity : Activity() {
 
     /** Modulo di censimento con dati non salvati (l'aggiornamento chiuderebbe l'app). */
     private fun formBusy(): Boolean =
-        saving || pendingPhoto != null || photo != null || dataUscita != null ||
+        saving || pendingPhoto != null || pendingDocFoto != null || photo != null || dataUscita != null ||
             (::etTarga.isInitialized && etTarga.text.isNotBlank()) || altriCompilati()
 
     /** Controlla (se è il momento) e installa l'aggiornamento se il modulo è vuoto. */

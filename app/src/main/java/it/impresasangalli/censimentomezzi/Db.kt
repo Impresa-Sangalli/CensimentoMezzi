@@ -37,6 +37,7 @@ data class Censimento(
     val custodeId: Int? = null,      // custode acquirente (id sul portale; null = lo assegna il portale)
     val custode: String? = null,
     val extra: String? = null,       // dati in più della scheda (JSON con le chiavi dell'API del portale), app 1.10
+    val allegati: String? = null,    // allegati sul portale (JSON, vedi Allegati), app 1.11
 )
 
 /** Operazione in attesa di invio al sito. */
@@ -50,10 +51,12 @@ object TipoOp {
     const val CORREZIONE = "correzione"
     /** L'operatore rinuncia a un invio rimasto in attesa: il motivo va nel registro attività del portale. */
     const val SCARTO = "scarto"
+    /** Allegato aggiunto dal tablet (file in filesDir/allegati_coda finché il portale non lo riceve). */
+    const val ALLEGATO = "allegato"
 }
 
 /** Archivio locale (SQLite): funziona anche senza rete. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db", null, 7) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db", null, 8) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -77,6 +80,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
         aggiungiV5(db)
         aggiungiV6(db)
         aggiungiV7(db)
+        aggiungiV8(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldV: Int, newV: Int) {
@@ -100,6 +104,12 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
         }
         if (oldV < 6) aggiungiV6(db)
         if (oldV < 7) aggiungiV7(db)
+        if (oldV < 8) aggiungiV8(db)
+    }
+
+    /** Versione 8 (app 1.11): allegati ricevuti dal portale. */
+    private fun aggiungiV8(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE censimenti ADD COLUMN allegati TEXT")
     }
 
     /** Versione 7 (app 1.10): dati in più della scheda (verbale, traino, stato del veicolo, ...). */
@@ -152,6 +162,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
         cur.getInt(cur.getColumnIndexOrThrow("sul_server")) != 0,
         str(cur, "custode_id")?.toIntOrNull(), str(cur, "custode"),
         str(cur, "extra"),
+        str(cur, "allegati"),
     )
 
     private fun query(where: String?, args: Array<String>?, order: String, limit: String? = null): List<Censimento> {
@@ -180,6 +191,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
         if (c.custodeId == null) v.putNull("custode_id") else v.put("custode_id", c.custodeId)
         v.put("custode", c.custode)
         v.put("extra", c.extra)
+        v.put("allegati", c.allegati)
         return v
     }
 
@@ -294,6 +306,22 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "censimenti.db
     fun sblocca(uuid: String) { writableDatabase.execSQL("UPDATE coda SET fallita = 0, errore = NULL WHERE fallita = 2 AND uuid = ?", arrayOf<Any>(uuid)) }
     /** Toglie dalla coda tutte le operazioni di un censimento. */
     fun scartaOperazioni(uuid: String) { writableDatabase.delete("coda", "uuid = ?", arrayOf(uuid)) }
+
+    /** Allegati aggiunti dal tablet per questo censimento e non ancora ricevuti dal portale. */
+    fun allegatiInCoda(uuid: String): List<Operazione> {
+        val out = ArrayList<Operazione>()
+        readableDatabase.rawQuery("SELECT id, tipo, uuid, dati, tentativi, errore, fallita FROM coda WHERE tipo = ? AND uuid = ? ORDER BY id",
+            arrayOf(TipoOp.ALLEGATO, uuid)).use { while (it.moveToNext()) out.add(op(it)) }
+        return out
+    }
+    /** File locali ancora usati da operazioni ALLEGATO in coda. */
+    fun percorsiAllegatiInCoda(): Set<String> {
+        val out = HashSet<String>()
+        readableDatabase.rawQuery("SELECT dati FROM coda WHERE tipo = ?", arrayOf(TipoOp.ALLEGATO)).use {
+            while (it.moveToNext()) try { out.add(JSONObject(it.getString(0)).optString("percorso")) } catch (e: Exception) {}
+        }
+        return out
+    }
 
     fun riprovaFallite() { writableDatabase.execSQL("UPDATE coda SET fallita = 0, errore = NULL WHERE fallita = 1") }
     fun scartaFallite() { writableDatabase.delete("coda", "fallita = 1", null) }

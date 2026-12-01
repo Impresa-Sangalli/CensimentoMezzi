@@ -18,7 +18,7 @@ import java.time.format.DateTimeFormatter
 /**
  * Sincronizzazione con il portale:
  *  1. configurazione (zone, tipi di veicolo, provvedimenti);
- *  2. invio della coda (entrate, foto, uscite, spostamenti, correzioni) in ordine;
+ *  2. invio della coda (entrate, foto, uscite, spostamenti, correzioni, allegati) in ordine;
  *  3. ricezione delle modifiche del piazzale fatte dall'ufficio o dagli altri telefoni.
  * Senza rete (fuori dal Wi-Fi aziendale) tutto resta in coda e riparte appena il portale è raggiungibile.
  */
@@ -90,6 +90,9 @@ object SyncEngine {
         j.optJSONArray("custodi")?.let { cfg.custodiJson = it.toString() }
         j.optJSONObject("elenchi")?.let { cfg.elenchiJson = it.toString() }
         j.optJSONObject("campi_scheda")?.let { cfg.campiSchedaJson = it.toString() }
+        j.optJSONArray("categorie_allegato")?.let { if (it.length() > 0) cfg.categorieAllegatoJson = it.toString() }
+        if (j.has("allegati_max_mb")) cfg.allegatiMaxMb = j.optInt("allegati_max_mb", cfg.allegatiMaxMb)
+        j.optJSONArray("allegati_tipi")?.let { a -> if (a.length() > 0) cfg.allegatiTipi = (0 until a.length()).map { a.getString(it).lowercase() } }
     }
 
     /* ---------- invio ---------- */
@@ -110,6 +113,17 @@ object SyncEngine {
             TipoOp.ZONA -> srv.post("ingressi/${op.uuid}/zona", JSONObject().put("zona", op.dati.optString("zona")))
             TipoOp.CORREZIONE -> srv.post("ingressi/${op.uuid}/correzione", op.dati)
             TipoOp.SCARTO -> { srv.post("scarti", op.dati); null }
+            TipoOp.ALLEGATO -> {
+                // file non più presente sul telefono: l'operazione si chiude senza invio (come per le foto)
+                val f = java.io.File(op.dati.optString("percorso"))
+                if (f.exists() && f.length() > 0) {
+                    srv.postFile("ingressi/${op.uuid}/allegati",
+                        mapOf("allegato_uuid" to op.dati.optString("allegato_uuid"), "categoria" to op.dati.optString("categoria", "altro")),
+                        op.dati.optString("nome", f.name), op.dati.optString("mime", "application/octet-stream"), f.readBytes())
+                }
+                f.delete()
+                null
+            }
             else -> null
         }
         db.completata(op.id)
@@ -168,6 +182,7 @@ object SyncEngine {
             sulServer = true,
             custodeId = if (p.isNull("custode_id")) null else p.optInt("custode_id"), custode = testo(p, "custode"),
             extra = SchedaExtra.daPortale(p),
+            allegati = p.optJSONArray("allegati")?.toString(),
         )
     }
 }

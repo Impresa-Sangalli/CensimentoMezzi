@@ -13,13 +13,16 @@ import java.io.FileNotFoundException
 /**
  * Provider minimo (equivalente a FileProvider) per:
  *  - "tmp": file temporaneo in cui l'app fotocamera scrive lo scatto;
- *  - "exp": condivisione dei file esportati su Android 8-9.
+ *  - "exp": condivisione dei file esportati su Android 8-9;
+ *  - "all" / "coda": apertura (sola lettura) degli allegati scaricati dal portale o in attesa di invio.
  */
 class FilesProvider : ContentProvider() {
     companion object {
         const val AUTHORITY = "it.impresasangalli.censimentomezzi.files"
         const val ROOT_TMP = "tmp"
         const val ROOT_EXPORT = "exp"
+        const val ROOT_ALLEGATI = "all"
+        const val ROOT_CODA = "coda"
         fun uriFor(root: String, name: String): Uri =
             Uri.Builder().scheme("content").authority(AUTHORITY).appendPath(root).appendPath(name).build()
         fun tmpDir(ctx: android.content.Context): File = File(ctx.cacheDir, "foto").apply { mkdirs() }
@@ -35,6 +38,8 @@ class FilesProvider : ContentProvider() {
         val base = when (seg[0]) {
             ROOT_TMP -> tmpDir(context!!)
             ROOT_EXPORT -> Exporter.legacyDir()
+            ROOT_ALLEGATI -> Allegati.cacheDir(context!!)
+            ROOT_CODA -> Allegati.codaDir(context!!)
             else -> throw FileNotFoundException(uri.toString())
         }
         return File(base, name)
@@ -42,7 +47,7 @@ class FilesProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val f = fileFor(uri)
-        if (uri.pathSegments[0] == ROOT_EXPORT && mode != "r") throw SecurityException("Sola lettura")
+        if (uri.pathSegments[0] != ROOT_TMP && mode != "r") throw SecurityException("Sola lettura")
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.parseMode(mode))
     }
 
@@ -57,6 +62,8 @@ class FilesProvider : ContentProvider() {
 
     override fun getType(uri: Uri): String {
         val n = uri.lastPathSegment ?: ""
+        val root = uri.pathSegments.firstOrNull()
+        if (root == ROOT_ALLEGATI || root == ROOT_CODA) return Allegati.mimeDa(n)
         return when {
             n.endsWith(".jpg", true) -> "image/jpeg"
             n.endsWith(".xlsx", true) -> Exporter.MIME_XLSX

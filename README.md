@@ -5,7 +5,7 @@ Funziona **senza internet** e salva tutto sul telefono (database interno + foto 
 
 | | |
 |---|---|
-| Versione | 1.10 (`versionCode` 11) |
+| Versione | 1.11 (`versionCode` 12) |
 | Package | `it.impresasangalli.censimentomezzi` |
 | Android | 8.0 o superiore (`minSdk` 26, `targetSdk` 34) |
 | Linguaggio | Kotlin, solo componenti standard di Android (niente Jetpack Compose né librerie esterne) |
@@ -159,6 +159,12 @@ L'app è lo strumento operativo nel piazzale:
 - **scheda completa** (dalla 1.10): in «Mostra altri dati» e in «Correggi i dati» ci sono le sezioni ripiegabili Verbale e
   provvedimento, Traino e custodia, Stato del veicolo, Immatricolazione e telaio, Uscita, con gli elenchi del portale; tutte
   facoltative. I dati del proprietario restano solo sul portale.
+- **allegati** (dalla 1.11): nella scheda del mezzo la sezione *Allegati* mostra i **documenti del mezzo** (valgono per tutte le
+  entrate della targa) e gli **allegati di questa entrata** (verbali e altro); toccandone uno si scarica dal portale e si apre.
+  *ALTRO… › Aggiungi allegato*: **fotografa un documento** oppure **scegli un file** (PDF, immagini, documenti Office/OpenDocument,
+  testo; massimo 15 MB, o quanto indicato dal portale), poi la categoria (Verbale, Documento del mezzo, Altro). Il file resta sul
+  telefono (cartella privata dell'app) e va in coda come le altre operazioni finché il portale non lo riceve. Serve il telefono
+  collegato al portale.
 
 **Collegare un telefono** (una volta, a cura dell'amministratore): sul portale *Controlli › Telefoni › Nuovo telefono* →
 nell'app scheda **PORTALE › Collega al portale** (protetto da un PIN amministratore, scelto al primo uso) → inserire il codice
